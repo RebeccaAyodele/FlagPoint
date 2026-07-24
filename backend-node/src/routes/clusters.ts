@@ -1,69 +1,71 @@
-import { Router, Request, Response } from 'express';
-import { fetchInternalEncounters, fetchClinics } from '../fastapiClient.js';
-import { computeClusters, computeClusterHistory } from '../clustering.js';
+import { Router, Request, Response, NextFunction } from 'express';
+import { ClusterService } from '../services/ClusterService.js';
 
-const router = Router();
+// /clusters/history must be registered before /clusters/:id so Express
+// doesn't match the literal string "history" as the :id param.
+export function createClustersRouter(clusterService: ClusterService): Router {
+  const router = Router();
 
-// GET /api/clusters
-router.get('/clusters', async (req: Request, res: Response) => {
-  try {
-    const encounters = await fetchInternalEncounters();
-    const clusters = computeClusters(encounters);
-    res.json({ clusters });
-  } catch (error: any) {
-    res.status(503).json({ error: error.message || "couldn't load cluster data, retrying..." });
-  }
-});
+  router.get('/clusters', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const clusters = await clusterService.getActiveClusters();
+      return res.status(200).json({ clusters });
+    } catch (err: unknown) {
+      return handleServiceError(err, res, next, 'Could not load cluster data, retrying...');
+    }
+  });
 
-// GET /api/clusters/history
-router.get('/clusters/history', async (req: Request, res: Response) => {
-  try {
-    const encounters = await fetchInternalEncounters();
-    const series = computeClusterHistory(encounters);
-    res.json({ series });
-  } catch (error: any) {
-    res.status(503).json({ error: error.message || "couldn't load cluster history" });
-  }
-});
+  router.get('/clusters/history', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const series = await clusterService.getClusterHistory();
+      return res.status(200).json({ series });
+    } catch (err: unknown) {
+      return handleServiceError(err, res, next, 'Could not load cluster history');
+    }
+  });
 
-// GET /api/clusters/:id
-router.get('/clusters/:id', async (req: Request, res: Response) => {
-  try {
-    const clusterId = req.params.id;
-    const encounters = await fetchInternalEncounters();
-    const clinicMap = await fetchClinics();
+  router.get('/clusters/:id', async (req: Request, res: Response, next: NextFunction) => {
+    const { id } = req.params;
 
-    // Filter encounters matching this cluster concept ID
-    const matchingEncounters = encounters.filter(e => e.normalized_concept_id === clusterId);
-
-    if (matchingEncounters.length === 0) {
-      return res.status(404).json({ error: `Cluster '${clusterId}' not found` });
+    if (!id || id.trim() === '') {
+      return res.status(400).json({ error: 'Cluster ID is required' });
     }
 
-    const conceptName = matchingEncounters[0].normalized_concept_name || 'Unknown Symptom Concept';
+    try {
+      const detail = await clusterService.getClusterDetail(id);
+      return res.status(200).json(detail);
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message.startsWith('NOT_FOUND:')) {
+        return res.status(404).json({ error: `Cluster '${id}' not found` });
+      }
+      return handleServiceError(err, res, next, 'Could not load cluster details');
+    }
+  });
 
-    const detailedItems = matchingEncounters.map(e => {
-      const clinicObj = clinicMap[e.clinic_id];
-      const clinicName = clinicObj ? clinicObj.name : `Clinic ${e.clinic_id}`;
-      // Use raw_symptom_text if available, fallback gracefully
-      const rawText = (e as any).raw_symptom_text || conceptName;
+  return router;
+}
 
-      return {
-        clinic_name: clinicName,
-        raw_symptom_text: rawText,
-        normalized_concept_name: conceptName,
-        timestamp: e.timestamp
-      };
-    });
+function handleServiceError(
+  err: unknown,
+  res: Response,
+  next: NextFunction,
+  fallbackMessage: string
+): void {
+  if (err instanceof Error) {
+    const isUpstreamError =
+      err.message.includes('Could not reach the FastAPI backend') ||
+      err.message.includes('FastAPI') ||
+      err.message.includes('ECONNREFUSED') ||
+      err.message.includes('fetch failed');
 
-    res.json({
-      cluster_id: clusterId,
-      symptom_concept_name: conceptName,
-      encounters: detailedItems
-    });
-  } catch (error: any) {
-    res.status(503).json({ error: error.message || "couldn't load cluster details" });
+    if (isUpstreamError) {
+      res.status(503).json({ error: fallbackMessage });
+      return;
+    }
+
+    next(err);
+    return;
   }
-});
 
-export default router;
+  next(new Error(fallbackMessage));
+}

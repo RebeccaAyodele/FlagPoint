@@ -1,8 +1,10 @@
 export interface RawEncounter {
   encounter_id: string;
   clinic_id: string;
+  clinic_name?: string;
   normalized_concept_id: string | null;
   normalized_concept_name: string | null;
+  raw_symptom_text: string;
   timestamp: string;
 }
 
@@ -38,4 +40,8 @@ export interface HistorySeriesItem {
   timestamp: string;
   symptom_concept_name: string;
   cumulative_count: number;
+}
+
+export interface ApiErrorResponse {
+  error: string;
 }
