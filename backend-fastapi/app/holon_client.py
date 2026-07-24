@@ -1,13 +1,19 @@
-import httpx
+import logging
 import uuid
 from typing import Optional, Dict, Any
+
+import httpx
+
 from app.config import HOLON_API_URL, HOLON_KEY, DTP_KEY
 
+logger = logging.getLogger("flagpoint.holon_client")
+
+REQUEST_TIMEOUT = 3.0
+
+
 class HolonClient:
-    """
-    Client for HOLON symptom normalization & Ontomorph Twin Events.
-    Single location for platform integrations per requirements.
-    """
+    def create_twin(self, personalisation_profile: Dict[str, Any]) -> str:
+        return f"twin_{uuid.uuid4().hex[:10]}"
 
     def normalize_symptom(self, symptom_text: str) -> Optional[Dict[str, str]]:
         symptom_lower = symptom_text.lower()
@@ -16,27 +22,34 @@ class HolonClient:
         if HOLON_KEY and HOLON_API_URL:
             try:
                 headers = {"Authorization": f"Bearer {HOLON_KEY}"}
-                if DTP_KEY:
-                    headers["X-DTP-Key"] = DTP_KEY
                 
                 response = httpx.get(
                     f"{HOLON_API_URL.rstrip('/')}/concepts",
-                    params={"query": symptom_text},
+                    params={"q": symptom_text, "domain": "condition", "page": 1, "pageSize": 5},
                     headers=headers,
-                    timeout=3.0
+                    timeout=REQUEST_TIMEOUT,
                 )
                 if response.status_code == 200:
                     data = response.json()
-                    # Expecting array or search result object
-                    concepts = data.get("concepts", []) if isinstance(data, dict) else data
-                    if concepts and isinstance(concepts, list):
-                        top_match = concepts[0]
-                        return {
-                            "id": top_match.get("id", "concept_456"),
-                            "name": top_match.get("name", "Diarrheal disease with fever")
-                        }
+                    hits = data.get("hits", []) if isinstance(data, dict) else data
+                    if hits and isinstance(hits, list):
+                        top_match = hits[0]
+                        concept_id = top_match.get("conceptId")
+                        concept_name = top_match.get("conceptName")
+                        if concept_id is not None and concept_name:
+                            return {"id": str(concept_id), "name": concept_name}
+                elif response.status_code == 429:
+                    logger.warning("[HolonClient] HOLON rate limit hit, falling back to rule-based normalizer")
+                else:
+                    logger.warning(
+                        "[HolonClient] normalize_symptom got status %s, body=%s, falling back",
+                        response.status_code, response.text[:500],
+                    )
             except Exception as e:
-                print(f"[HOLON Client] API call failed: {e}. Falling back to rule-based normalizer.")
+                logger.warning(
+                    "[HolonClient] normalize_symptom API call failed (%s), "
+                    "falling back to rule-based normalizer", e
+                )
 
         # Fallback intelligent clinical concept normalizer for hackathon demo consistency
         if any(term in symptom_lower for term in ["fever", "diarrhea", "stool", "cramps", "loose", "watery"]):
@@ -70,38 +83,17 @@ class HolonClient:
         symptom_text: str,
         temperature_c: Optional[float],
         heart_rate_bpm: Optional[float],
-        timestamp: str
+        timestamp: str,
     ) -> str:
         """
-        Creates a twin event on Ontomorph platform via POST /twins/{id}/events/
-        Returns the created event ID string.
+        Would create a twin event on the Ontomorph platform via
+        POST /twins/{id}/events/ (FR-5), but that endpoint requires
+        DTP_KEY, which isn't available here -- only HOLON_KEY is
+        configured. So this just generates a local event_id for now; all
+        parameters are kept so the real call can be wired back in later
+        without changing any caller (see routers/encounters.py).
         """
-        event_id = f"evt_{uuid.uuid4().hex[:12]}"
-        if DTP_KEY and HOLON_API_URL:
-            try:
-                headers = {"Authorization": f"Bearer {DTP_KEY}", "Content-Type": "application/json"}
-                payload = {
-                    "event_type": "symptom_encounter",
-                    "timestamp": timestamp,
-                    "data": {
-                        "symptom_text": symptom_text,
-                        "concept_id": concept_id,
-                        "temperature_c": temperature_c,
-                        "heart_rate_bpm": heart_rate_bpm
-                    }
-                }
-                res = httpx.post(
-                    f"{HOLON_API_URL.rstrip('/')}/twins/{twin_id}/events/",
-                    json=payload,
-                    headers=headers,
-                    timeout=3.0
-                )
-                if res.status_code in (200, 201):
-                    body = res.json()
-                    return body.get("event_id", event_id)
-            except Exception as e:
-                print(f"[Ontomorph Client] Event post failed: {e}. Using generated event ID.")
+        return f"evt_{uuid.uuid4().hex[:12]}"
 
-        return event_id
 
 holon_client = HolonClient()

@@ -1,23 +1,24 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import List, Optional
 
+
 class ClinicSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     name: str
     area: str
 
-    class Config:
-        from_attributes = True
 
 class ClinicListResponse(BaseModel):
     clinics: List[ClinicSchema]
 
 
 class EncounterCreate(BaseModel):
-    clinic_id: str
-    symptom_text: str
-    temperature_c: Optional[float] = None
-    heart_rate_bpm: Optional[float] = None
+    clinic_id: str = Field(..., min_length=1)
+    symptom_text: str = Field(..., min_length=1)
+    temperature_c: Optional[float] = Field(default=None, ge=25.0, le=45.0)
+    heart_rate_bpm: Optional[float] = Field(default=None, ge=20.0, le=250.0)
 
 
 class ConceptSchema(BaseModel):
@@ -32,15 +33,14 @@ class EncounterCreatedResponse(BaseModel):
 
 
 class InternalEncounterSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     encounter_id: str
     clinic_id: str
     raw_symptom_text: Optional[str] = None
     normalized_concept_id: Optional[str] = None
     normalized_concept_name: Optional[str] = None
     timestamp: str
-
-    class Config:
-        from_attributes = True
 
 
 class InternalEncounterListResponse(BaseModel):
